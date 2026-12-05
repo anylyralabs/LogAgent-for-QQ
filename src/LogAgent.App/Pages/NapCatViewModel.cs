@@ -136,7 +136,10 @@ public sealed class NapCatViewModel : ObservableObject
             var dialog = new Microsoft.Win32.OpenFileDialog
             {
                 Title = "选择 NapCat 启动脚本",
-                Filter = "启动脚本 (*.bat;*.cmd;*.exe)|*.bat;*.cmd;*.exe|所有文件 (*.*)|*.*",
+                // 脚本类型随平台变化：Windows 用 .bat/.cmd/.exe，Linux 用 .sh / 无扩展名可执行脚本
+                Filter = OperatingSystem.IsWindows()
+                    ? "启动脚本 (*.bat;*.cmd;*.exe)|*.bat;*.cmd;*.exe|所有文件 (*.*)|*.*"
+                    : "启动脚本 (*.sh;可执行文件)|*.sh|所有文件 (*.*)|*.*",
             };
             // 带 Owner 弹出，确保对话框显示在主窗口之上
             var owner = System.Windows.Application.Current?.MainWindow;
@@ -161,8 +164,8 @@ public sealed class NapCatViewModel : ObservableObject
         var config = AppConfigStore.Load();
         NapCatScript = config.NapCat.ScriptPath;
         WebUiPort = config.NapCat.WebUiPort;
-        OneBotPort = config.OneBot11.Port;
-        OneBotToken = config.OneBot11.Token;
+        OneBotPort = config.EffectiveOneBot11().Port;
+        OneBotToken = config.EffectiveOneBot11().Token;
         ServiceRunning = AppHost.OneBotServerStarted;
         _manager = new NapCatManager(config.NapCat);
         _manager.ManagerLog += (_, line) => Log(line);
@@ -182,11 +185,12 @@ public sealed class NapCatViewModel : ObservableObject
         config.NapCat.Directory = Path.GetDirectoryName(NapCatScript) ?? ""; // 派生目录（webui.json 定位）
         config.NapCat.WebUiPort = WebUiPort;
         config.NapCat.WebUiToken = WebUiToken;
-        config.OneBot11.Port = OneBotPort;
-        config.OneBot11.Token = OneBotToken;
-        config.OneBot11.Enabled = true;
+        var channel = config.GetOrAddChannel(ChannelTransport.OneBot11);
+        channel.OneBot11.Port = OneBotPort;
+        channel.OneBot11.Token = OneBotToken;
+        channel.Enabled = true;
         AppConfigStore.Save(config);
-        AppHost.Router.Config.OneBot11 = config.OneBot11;
+        AppHost.Router.Config.Channels = config.Channels;
         Log("配置已保存");
         LoadConfig();
     }

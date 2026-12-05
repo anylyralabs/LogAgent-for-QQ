@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using LogAgent.Core;
 using LogAgent.Memory;
@@ -37,6 +39,35 @@ public class MessageEnricherTests : IDisposable
         var enricher = Make(server);
         var text = await enricher.EnrichTextAsync(Msg("普通消息，没有链接"));
         Assert.Equal("普通消息，没有链接", text);
+    }
+
+    [Fact]
+    public async Task Enrich_ZipAttachment_IsSavedForShellTools()
+    {
+        var bytes = Encoding.UTF8.GetBytes("PK\u0003\u0004 fake zip payload");
+        using var http = new HttpClient(new BytesHandler(bytes));
+        var enricher = new MessageEnricher("http://127.0.0.1:1", http, _filesDir, "http://127.0.0.1:1");
+
+        var text = await enricher.FetchAttachmentAsync(
+            new MessageAttachment("crash.zip", "https://example.com/crash.zip", bytes.Length),
+            CancellationToken.None);
+
+        Assert.Contains("已完整保存到本机", text);
+        Assert.Contains("本机路径：", text);
+        Assert.Contains("zipfile", text);
+        var pathLine = text.Split('\n').First(l => l.StartsWith("本机路径：", StringComparison.Ordinal));
+        var path = pathLine["本机路径：".Length..].Trim();
+        Assert.True(File.Exists(path), $"zip 应保留给 shell 解压：{path}");
+    }
+
+    private sealed class BytesHandler(byte[] bytes) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(bytes),
+            });
     }
 
     [Fact]
@@ -130,7 +161,7 @@ public class MessageEnricherTests : IDisposable
             "PK\u0003\u0004binary\u0000content"));
         var enricher = Make(server);
 
-        var text = await enricher.EnrichTextAsync(Msg("", [new MessageAttachment("logs.zip", $"http://127.0.0.1:{server.Port}/z", 20)]));
+        var text = await enricher.EnrichTextAsync(Msg("", [new MessageAttachment("logs.bin", $"http://127.0.0.1:{server.Port}/z", 20)]));
         Assert.Contains("不是可读文本", text);
     }
 
@@ -392,6 +423,81 @@ public class OfficialBotAttachmentTests
     {
         using var doc = System.Text.Json.JsonDocument.Parse("""{"content":"hi"}""");
         Assert.Empty(LogAgent.Connections.OfficialBotConnection.ParseAttachments(doc.RootElement));
+    }
+
+    [Fact]
+    public async Task ParseEvent_Quote_IncludesQuotedTextFileAndImages()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse("""
+            {
+              "t": "GROUP_AT_MESSAGE_CREATE",
+              "d": {
+                "id": "m-quote",
+                "content": "这个怎么修",
+                "group_openid": "g1",
+                "message_type": 103,
+                "author": { "member_openid": "u1", "username": "小明" },
+                "attachments": [
+                  { "content_type": "image/png", "url": "https://example.com/current.png", "size": 100 }
+                ],
+                "msg_elements": [
+                  {
+                    "msg_idx": "REF",
+                    "message_type": 0,
+                    "content": "游戏启动就崩了",
+                    "author": { "member_openid": "u2", "username": "小红" },
+                    "attachments": [
+                      { "content_type": "file", "filename": "crash.log", "url": "https://example.com/crash.log", "size": 123 },
+                      { "content_type": "image/jpeg", "url": "https://example.com/quoted.jpg", "size": 456 }
+                    ]
+                  }
+                ],
+                "message_scene": { "ext": ["ref_msg_idx=REF"] }
+              }
+            }
+            """);
+        await using var conn = new LogAgent.Connections.OfficialBotConnection(
+            new LogAgent.Shared.Configuration.OfficialBotConfig { AppId = "a", AppSecret = "b" });
+
+        var msg = conn.ParseEvent(doc.RootElement, isGroup: true);
+
+        Assert.NotNull(msg);
+        Assert.Contains("[引用消息] 小红：游戏启动就崩了", msg!.Text);
+        Assert.Contains("[当前消息] 这个怎么修", msg.Text);
+        var file = Assert.Single(msg.Attachments!);
+        Assert.Equal("crash.log", file.Name);
+        Assert.Equal("https://example.com/crash.log", file.Url);
+        Assert.Equal(2, msg.ImageUrls!.Count);
+        Assert.Contains("https://example.com/current.png", msg.ImageUrls);
+        Assert.Contains("https://example.com/quoted.jpg", msg.ImageUrls);
+    }
+
+    [Fact]
+    public async Task ParseEvent_QuoteOnly_IsNotDropped()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse("""
+            {
+              "t": "GROUP_AT_MESSAGE_CREATE",
+              "d": {
+                "id": "m-quote-only",
+                "group_openid": "g2",
+                "message_type": 103,
+                "author": { "member_openid": "u1", "username": "小明" },
+                "msg_elements": [
+                  { "content": "只有被引用的内容", "author": { "username": "小红" } }
+                ]
+              }
+            }
+            """);
+        await using var conn = new LogAgent.Connections.OfficialBotConnection(
+            new LogAgent.Shared.Configuration.OfficialBotConfig { AppId = "a", AppSecret = "b" });
+
+        var msg = conn.ParseEvent(doc.RootElement, isGroup: true);
+
+        Assert.NotNull(msg);
+        Assert.Equal("[引用消息] 小红：只有被引用的内容", msg!.Text);
+        Assert.Null(msg.Attachments);
+        Assert.Null(msg.ImageUrls);
     }
 }
 

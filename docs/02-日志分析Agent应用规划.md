@@ -211,7 +211,8 @@ L0 原文（全量保存，训练数据原料）
 
 - **独立工作区**：每个任务分配临时工作目录（`%AppData%/LogAgent/sandbox/{taskId}/`），任务结束随会话归档或按策略清理；
 - **文件操作限定沙箱内**：所有路径先规范化再校验——解析后的绝对路径必须在沙箱根目录之下，拦截 `..` 穿越、symlink 逃逸、盘符绝对路径；
-- **进程隔离**：shell 子进程挂 Windows **Job Object**（控制进程树、CPU/内存/时长配额，超时整树强杀）；进阶可升级 AppContainer 或容器化；
+- **进程隔离**：shell 子进程挂 Windows **Job Object**（控制进程树、CPU/内存/时长配额，超时整树强杀）；Linux 用进程组 + `Process.Kill(entireProcessTree: true)`（读 `/proc` 杀整棵树），进阶可升级 cgroup v2 或容器化；
+- **平台适配**：shell 入口由 `LogAgent.Shared/Platform` 的 `IShell` 决定——Windows `cmd.exe /c chcp 65001 & 命令`，Linux/macOS `/bin/sh -c 命令`（可用 `LOGAGENT_SHELL` 覆盖）；白名单/黑名单按平台生成默认值，`run_shell` 的提示词示例也随平台变化；
 - **网络只放行下载**：仅 http(s) GET、大小上限、超时控制、扩展名/MIME 白名单。
 
 #### 能力矩阵
@@ -247,7 +248,7 @@ L0 原文（全量保存，训练数据原料）
 | UI       | WPF + CommunityToolkit.Mvvm                 | 成熟、资料多、好维护             |
 | Agent 框架 | Microsoft Agent Framework + Semantic Kernel | 微软官方战略方向，C# 原生，MCP 支持  |
 | 模型接入     | OpenAI 兼容 `IChatClient` 抽象                  | 一套代码接任意 provider       |
-| 协议       | 自研 OneBot11 适配器（WebSocket）+ 官方 Bot SDK 封装   | 双协议统一 `IBotConnection` |
+| 协议       | 自研 OneBot11 适配器（WebSocket）+ 官方 Bot SDK 封装   | 双协议统一 `ChannelManager` + `IBotConnection` |
 | 存储       | SQLite + FTS5 + sqlite-vec                  | 单文件零运维，本地优先；向量+关键词混合检索 |
 | 网页抓取     | HtmlAgilityPack + 正文提取                      | 学习 Agent 的 WebTools 底座 |
 | 日志解析     | Serilog（应用日志）+ 自研规则解析器                      | 支持多格式 + 自定义正则          |
@@ -281,7 +282,7 @@ L0 原文（全量保存，训练数据原料）
 | 风险                     | 对策                                                        |
 | ---------------------- | --------------------------------------------------------- |
 | NapCat/QQ 个人号风控        | 用养过的号；固定 machine-id；不频繁扫码；WebUI 不暴露公网；同时保留官方 Bot 通道作为合规备份 |
-| 官方 Bot 群聊只能被动回复（5分钟窗口） | 适配器内做消息队列+窗口内合并回复；主动推送需求走 NapCat 通道                       |
+| 官方 Bot 群聊被动回复 5 分钟窗口（主动消息需群主开启） | 窗口内合并回复；超时/超次数自动降级主动消息，群聊主动消息依赖群主设置 |
 | 大日志文件 token 爆炸         | 本地优先统计降采样；只送异常簇关键行；超长报告转图片/文件                             |
 | 自学习引入错误知识              | 候选区+审核机制；知识质量反馈分；可回滚（知识条目带来源和版本）                          |
 | 单模型服务不可用               | 路由器熔断+备选链；多 provider 配置；健康探测                              |

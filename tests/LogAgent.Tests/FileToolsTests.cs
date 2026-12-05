@@ -61,7 +61,13 @@ public class FileToolsTests : IDisposable
     [Fact]
     public async Task ReadFile_PathOutsideFilesDir_Refused()
     {
-        var output = await Run(Make(), FileTools.ReadFileTool, """{"path":"C:/Windows/win.ini"}""");
+        // 用「当前平台的绝对路径」构造越界用例：
+        // 在 Linux 上 "C:/Windows/win.ini" 会被当成相对路径，不会触发越界分支。
+        var outside = OperatingSystem.IsWindows()
+            ? @"C:\Windows\win.ini"
+            : "/etc/hostname";
+        var json = System.Text.Json.JsonSerializer.Serialize(new { path = outside });
+        var output = await Run(Make(), FileTools.ReadFileTool, json);
         Assert.Contains("只能访问 files 目录", output);
     }
 
@@ -134,21 +140,45 @@ public class FileToolsTests : IDisposable
     // ---------- run_shell（沙箱） ----------
 
     [Fact]
-    public async Task RunShell_FindstrWorks()
+    public async Task RunShell_SearchWorks()
     {
         File.WriteAllText(Path.Combine(_dir, "t.log"), "line1\nneedle here\nline3");
         var runner = new SandboxRunner(new SandboxConfig());
-        var output = await Run(Make(runner), FileTools.RunShellTool, """{"command":"findstr /n \"needle\" t.log"}""");
+        // 按平台选择白名单内可用的搜索命令（Windows: findstr / Linux: grep）
+        var command = OperatingSystem.IsWindows()
+            ? "findstr /n \"needle\" t.log"
+            : "grep -n \"needle\" t.log";
+        var json = System.Text.Json.JsonSerializer.Serialize(new { command });
+        var output = await Run(Make(runner), FileTools.RunShellTool, json);
 
         Assert.Contains("needle here", output);
         Assert.Contains("exit 0", output);
+    }
+
+    [UnixOnlyFact]
+    public async Task RunShell_TimeoutKillsProcessTree_OnUnix()
+    {
+        // 超时与杀进程树依赖 /proc，必须在真实 Unix 上验证（Windows 走 Job Object 语义）
+        // 超时下限被钳到 5 秒（SandboxRunner 里 Math.Max(5, ...)），所以用 5 秒 + sleep 30
+        var config = new SandboxConfig
+        {
+            CommandTimeoutSeconds = 5,
+            WhitelistCommands = ["sleep"],
+            BlacklistPatterns = [],
+        };
+        var runner = new SandboxRunner(config);
+        var output = await Run(Make(runner), FileTools.RunShellTool, """{"command":"sleep 30"}""");
+
+        Assert.Contains("超时", output);
     }
 
     [Fact]
     public async Task RunShell_BlacklistedCommand_Refused()
     {
         var runner = new SandboxRunner(new SandboxConfig());
-        var output = await Run(Make(runner), FileTools.RunShellTool, """{"command":"shutdown /s"}""");
+        var command = OperatingSystem.IsWindows() ? "shutdown /s" : "sudo rm -rf /";
+        var json = System.Text.Json.JsonSerializer.Serialize(new { command });
+        var output = await Run(Make(runner), FileTools.RunShellTool, json);
         Assert.Contains("拒绝", output);
     }
 

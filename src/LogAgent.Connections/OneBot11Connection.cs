@@ -43,8 +43,8 @@ public sealed class OneBot11Connection : IBotConnection
         {
             ContentRootPath = System.IO.Path.GetTempPath(),
         });
-        builder.WebHost.ConfigureKestrel(o =>
-            o.Listen(IPAddress.Parse(_config.Host), _config.Port));
+        var address = ResolveListenAddress(_config.Host);
+        builder.WebHost.ConfigureKestrel(o => o.Listen(address, _config.Port));
         builder.Logging.ClearProviders();
         var app = builder.Build();
 
@@ -63,6 +63,28 @@ public sealed class OneBot11Connection : IBotConnection
         _app = app;
         Log($"WS 服务端启动于 {Name}");
         return app.StartAsync(ct);
+    }
+
+    /// <summary>
+    /// 把配置里的 Host 解析成可监听地址：支持 IP 字面量、localhost、通配符 * / 0.0.0.0 / ::，
+    /// 以及普通主机名（解析失败时回退到回环，避免「localhost 抛 FormatException」这类启动失败）。
+    /// </summary>
+    private static IPAddress ResolveListenAddress(string host)
+    {
+        var text = (host ?? "").Trim();
+        if (text.Length == 0 || text is "*" or "+") return IPAddress.Any;
+        if (string.Equals(text, "localhost", StringComparison.OrdinalIgnoreCase)) return IPAddress.Loopback;
+        if (IPAddress.TryParse(text, out var literal)) return literal;
+        try
+        {
+            var resolved = Dns.GetHostAddresses(text);
+            if (resolved.Length > 0) return resolved[0];
+        }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or ArgumentException)
+        {
+            // 解析失败：回退到回环（配置错误时至少不会因格式异常直接崩溃）
+        }
+        return IPAddress.Loopback;
     }
 
     public async Task StopAsync(CancellationToken ct = default)
@@ -122,6 +144,11 @@ public sealed class OneBot11Connection : IBotConnection
     /// 一个转发卡片承载多个分节（原因/方法/建议等），点开逐节阅读——长报告不再刷屏。
     /// 失败返回 false，由调用方回退普通发送。
     /// </summary>
+    /// <summary><see cref="IBotConnection"/> 统一入口：OneBot11 原生支持合并转发。</summary>
+    public Task<bool> TrySendForwardAsync(string chatId, ChatType chatType, IReadOnlyList<string> sections,
+        string? replyToMessageId = null, CancellationToken ct = default)
+        => SendForwardAsync(chatId, chatType, sections, ct);
+
     public async Task<bool> SendForwardAsync(string chatId, ChatType chatType, IReadOnlyList<string> sections, CancellationToken ct = default)
     {
         if (sections.Count == 0) return false;
